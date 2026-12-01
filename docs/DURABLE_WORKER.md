@@ -306,7 +306,10 @@ before recovery. Unresolved or ambiguous effect evidence stops processing
 rather than replaying a possibly completed write in that space; other spaces
 can continue. The 40-second quarantine and 35-second effect deadline assume at
 most five seconds of clock skew between worker hosts. Keep host clocks
-synchronized when using a shared PostgreSQL authority. Inspect the worker logs and
+synchronized when using a shared PostgreSQL authority. A proposal for a standby
+in a second site and for an active/passive pair over that authority is in
+[Standby and failover across sites](HA_STANDBY.md); nothing in it is
+delivered. Inspect the worker logs and
 audit evidence, and use the deployment's approved maintenance and recovery
 procedure; do not edit jobs, leases, audit records or storage objects directly
 to force progress. Job and lease changes do not change the policy snapshot
