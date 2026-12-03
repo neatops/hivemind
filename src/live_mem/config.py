@@ -338,12 +338,12 @@ class Settings(BaseSettings):
     # environment text so `null`, an empty value or malformed JSON is refused
     # instead of silently becoming the unrestricted default.
     mid_auto_archive_spaces: Annotated[list[str] | None, NoDecode] = None
-    # One budget for all the LONG calls a capture makes in one projector pass,
-    # and in one manual retry. It bounds those calls, not the pass: the pass
-    # holds the space's lifecycle lock from its first read to its last write.
-    # The default stays at the historical 60 seconds. A deployment whose LONG
-    # calls are slow raises it: a capture that cannot finish its calls within
-    # the budget fails every pass and never projects.
+    # One budget for all the LONG calls a capture makes in one projector pass.
+    # It bounds those calls, not the pass: the pass holds the space's lifecycle
+    # lock from its first read to its last write. The default stays at the
+    # historical 60 seconds. A deployment whose LONG calls are slow raises it:
+    # a capture that cannot finish its calls within the budget fails every
+    # pass and never projects. A manual retry keeps its own fixed 60 seconds.
     mid_archive_projection_timeout_seconds: int = 60
 
     @classmethod

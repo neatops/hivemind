@@ -118,16 +118,25 @@ Rate-limit and availability failures keep their capped backoff. A paused capture
 retains its sources and admitted construction calls, including across restarts.
 
 **The time one pass may take.** All the LONG calls one capture makes in a
-projection pass share one budget, and so do those of one manual retry:
+projection pass share one budget:
 `MID_ARCHIVE_PROJECTION_TIMEOUT_SECONDS`, 60 seconds when unset, from 60 to
 3600. A pass that exhausts it records `projection_unavailable` and waits for its
-capped backoff. A manual retry that exhausts it is refused with
-`failure_reason: projection_unavailable` and changes nothing: the retry state is
-as it was, and a paused capture stays paused. When LONG is reachable and every
-pass of a capture still ends that way, about one budget after it started, the
-pass is slow, not LONG unavailable. The time goes to its LONG calls or to the
-storage reads and writes between them, during which the budget keeps running:
-raise the budget. Core reads it at startup. Under Compose, recreate the
+capped backoff. A manual retry does not follow the setting: it answers an
+interactive request, so its LONG probes keep a fixed 60 seconds. When they
+exhaust it, the retry is refused with `failure_reason: projection_unavailable`
+and changes nothing: the retry state is as it was, and a paused capture stays
+paused.
+
+Raise the budget when a pass makes progress and still runs out of time: LONG is
+reachable, its calls answer one after the other, and the pass ends about one
+budget after it started. The time then goes to the sum of those calls and of
+the storage reads and writes between them, during which the budget keeps
+running. A larger budget does not help one LONG request that is itself too
+slow: each request keeps its own timeout of 60 seconds, and a LONG error
+records `projection_unavailable` too. The time a pass ends is a hint, not a
+proof: before raising the value, check in the LONG service's log that the
+requests of the pass were answered until the pass was cancelled. Core reads the
+value at startup. Under Compose, recreate the
 container, for example
 `docker compose up -d hivemind`: `docker compose restart` does not reload `.env`.
 Then read **LONG projection deadline** under **Operator tools → Configuration**

@@ -15,8 +15,13 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+# A manual retry answers an interactive request, whose transport does not wait
+# long: its LONG probes keep this fixed budget, whatever a pass is given.
+_RETRY_TIMEOUT_SECONDS = 60.0
+
+
 def _long_timeout_seconds():
-    """The operator's budget for all the LONG calls of one capture."""
+    """The operator's budget for all the LONG calls of one capture in a pass."""
     from ..config import get_settings
     return float(get_settings().mid_archive_projection_timeout_seconds)
 
@@ -405,7 +410,7 @@ class MidArchiveProjector:
                         'failure_reason': hold, 'code': hold,
                         'message': 'This capture belongs to another auth mode epoch; it stays held.'}
             active = False
-            deadline = time.monotonic() + _long_timeout_seconds()
+            deadline = time.monotonic() + _RETRY_TIMEOUT_SECONDS
             if record['version'] == 2:
                 index_hold = archive_index_hold(await self._long_call(
                     deadline, self.long_engine.archive_index_status, space_id))

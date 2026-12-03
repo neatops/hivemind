@@ -138,8 +138,7 @@ async def test_manual_retry_refuses_disabled_transfer_without_mutation(paused, s
                 probes.append(_name)
                 return await _original(*args, **kwargs)
             monkeypatch.setattr(long, name, probe)
-    settings = SimpleNamespace(mid_auto_archive=switch, mid_auto_archive_spaces=allowed,
-                               mid_archive_projection_timeout_seconds=60)
+    settings = SimpleNamespace(mid_auto_archive=switch, mid_auto_archive_spaces=allowed)
     monkeypatch.setattr('live_mem.config.get_settings', lambda: settings)
     mid_overrides = AsyncMock(return_value=(None, override))
     monkeypatch.setattr('live_mem.core.mid_policy.mid_overrides', mid_overrides)
@@ -176,6 +175,31 @@ async def test_manual_retry_observes_active_job_without_another_admission(job_st
     else:
         with pytest.raises(ValueError, match='document_unverified'):
             await worker.retry_capture(SPACE, PREIMAGE)
+    assert storage.snapshot() == before and len(long.submissions) == 1
+
+
+async def test_manual_retry_keeps_its_fixed_deadline_whatever_a_pass_is_given(monkeypatch):
+    from types import SimpleNamespace
+    from live_mem.config import get_settings
+    from live_mem.core import mid_archive_projection as module
+    storage, docs, key, long, now, worker = await setup_case()
+    long.complete_immediately = False
+    await worker.run_space(SPACE)
+    record = await storage.get_json(key)
+    record.update(error='projection_unavailable', failures=7, next_attempt_at=now[0] + 3600)
+    await storage.put_json(key, record)
+    # The operator gave a pass an hour; the interactive retry still stops after its own minute.
+    monkeypatch.setattr(get_settings(), 'mid_archive_projection_timeout_seconds', 3600)
+    ticks = [0.0]
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: ticks[0]))
+    index_status = long.archive_index_status
+    async def slow_index_status(space_id):
+        ticks[0] += 61
+        return await index_status(space_id)
+    long.archive_index_status = slow_index_status
+    before = storage.snapshot()
+    with pytest.raises(TimeoutError, match='projection_unavailable'):
+        await worker.retry_capture(SPACE, PREIMAGE)
     assert storage.snapshot() == before and len(long.submissions) == 1
 
 
