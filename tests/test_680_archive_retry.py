@@ -138,7 +138,8 @@ async def test_manual_retry_refuses_disabled_transfer_without_mutation(paused, s
                 probes.append(_name)
                 return await _original(*args, **kwargs)
             monkeypatch.setattr(long, name, probe)
-    settings = SimpleNamespace(mid_auto_archive=switch, mid_auto_archive_spaces=allowed)
+    settings = SimpleNamespace(mid_auto_archive=switch, mid_auto_archive_spaces=allowed,
+                               mid_archive_projection_timeout_seconds=60)
     monkeypatch.setattr('live_mem.config.get_settings', lambda: settings)
     mid_overrides = AsyncMock(return_value=(None, override))
     monkeypatch.setattr('live_mem.core.mid_policy.mid_overrides', mid_overrides)

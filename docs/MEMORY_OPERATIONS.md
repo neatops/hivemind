@@ -117,6 +117,30 @@ three unresolved failed capture cycles; those cycles need not all be timeouts.
 Rate-limit and availability failures keep their capped backoff. A paused capture
 retains its sources and admitted construction calls, including across restarts.
 
+**The time one pass may take.** All the LONG calls one capture makes in a
+projection pass share one budget, and so do those of one manual retry:
+`MID_ARCHIVE_PROJECTION_TIMEOUT_SECONDS`, 60 seconds when unset, from 60 to
+3600. A pass that exhausts it records `projection_unavailable` and waits for its
+capped backoff. A manual retry that exhausts it is refused with
+`failure_reason: projection_unavailable` and changes nothing: the retry state is
+as it was, and a paused capture stays paused. When LONG is reachable and every
+pass of a capture still ends that way, about one budget after it started, the
+pass is slow, not LONG unavailable. The time goes to its LONG calls or to the
+storage reads and writes between them, during which the budget keeps running:
+raise the budget. Core reads it at startup. Under Compose, recreate the
+container, for example
+`docker compose up -d hivemind`: `docker compose restart` does not reload `.env`.
+Then read **LONG projection deadline** under **Operator tools → Configuration**
+to confirm the value in effect.
+
+The budget bounds the LONG calls, not the pass. A pass holds the space's
+lifecycle lock from its first read to its last write, storage reads and writes
+included, and a write already begun is completed after the budget expires.
+Operations that take that lock on the same space wait for the whole pass, among
+them `short_note_once`, `short_note_receipt`, space deletion and restore, and
+LONG connection, ontology and Memory Vault reindex requests. Keep the value as
+low as the captures allow.
+
 Inspect `long_status.mid_archive_projection`: `blocked` counts paused captures;
 `error`, `failures`, `next_attempt_at` and `rejection_reason` explain pending
 work. `readable: false` means the backlog could not be read; an indexing error
