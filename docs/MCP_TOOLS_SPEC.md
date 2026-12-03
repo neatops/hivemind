@@ -2211,8 +2211,10 @@ from a verified backup, or operator investigation. Backoff alone cannot repair
 that state. Invalid captures are never skipped automatically to bootstrap from
 a different capture. Deliberate target migration or abandonment requires
 separate operator handling; this feature adds
-no automatic purge or retarget operation. Cumulative LONG waits per capture/pass
-are limited to 60 seconds. Local writes already started finish before the
+no automatic purge or retarget operation. Cumulative LONG waits per capture are
+limited to `MID_ARCHIVE_PROJECTION_TIMEOUT_SECONDS` in a projector pass (60
+seconds unless the deployment sets it, at most 3600) and to a fixed 60 seconds
+in a manual retry. Local writes already started finish before the
 lifecycle lock is released and can extend that duration.
 
 ```python

@@ -132,7 +132,7 @@ reachable, its calls answer one after the other, and the pass ends about one
 budget after it started. The time then goes to the sum of those calls and of
 the storage reads and writes between them, during which the budget keeps
 running. A larger budget does not help one LONG request that is itself too
-slow: each request keeps its own timeout of 60 seconds, and a LONG error
+slow: each request keeps its own timeout, which this setting does not change, and a LONG error
 records `projection_unavailable` too. The time a pass ends is a hint, not a
 proof: before raising the value, check in the LONG service's log that the
 requests of the pass were answered until the pass was cancelled. Core reads the
