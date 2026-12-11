@@ -42,7 +42,7 @@ a retry look clean.
   and the domains that connection allows.
 - **Next step:** with Core stopped, add the assignment, then restart Core. Or
   give the person local sign-in with **Add local sign-in** on their row in
-  **Identity & Groups → Users**.
+  **Users & Groups → Users**.
 
 ### The first owner's setup code is lost or expired
 
@@ -346,6 +346,40 @@ a retry look clean.
       --store-path /data/core/authority.sqlite --confirm-core-stopped
     ```
 
+### Core logs `authority verify failed code=…`
+
+- **Likely cause:** the daily full audit verification failed. Core starts,
+  snapshots, exports and prunes from a verification checkpoint and replays
+  only the audit events added since. Once a day, a separate process re-reads
+  every audit export object and the whole local trail, then renews that
+  checkpoint. `code=audit` means the trail or an export object does not
+  verify; `code=verification_timeout` means the pass took more than an hour;
+  `code=conflict` or `code=verification_failed` covers anything else. Core
+  retries every 15 minutes. After `code=audit`, Core also removes the
+  checkpoint, so its next start, export or prune verifies in full and
+  refuses as before.
+- **What it means:** an alteration of an old audit event is detected by this
+  daily pass, 24 hours at most after it happened, not at the next start. A
+  checkpoint 23 hours old or more is never used: until a full verification
+  succeeds again, every start, snapshot, export and prune verifies in full,
+  logs `authority audit checkpoint expired; verifying in full`, and a damaged
+  trail makes them fail closed as before.
+- **Next step:** with Core stopped, run the full verification yourself in a
+  one-off Core container and keep its output for the investigation:
+
+    ```bash
+    docker compose run --rm --no-deps hivemind \
+      python -m live_mem.core.maintenance_cli verify-audit \
+      --store-path /data/core/authority.sqlite
+    ```
+
+  If it fails, recover as in [Back up and restore](backup-restore.md#restore-the-instance).
+  The checkpoint is a local cache, never authority state:
+  `/data/core/authority.sqlite.verified.json` for SQLite, or
+  `authority-postgres-<schema>.verified.json` in the directory of
+  `AUTHORITY_STORE_PATH` for PostgreSQL. Deleting it only makes the next
+  passes verify in full.
+
 ### Core refuses to start: `operational_binding_missing` or `operational_instance_mismatch`
 
 - **Likely cause:** the bucket or the operational volume is not the one this
@@ -353,11 +387,23 @@ a retry look clean.
 - **Next step:** see [Back up and restore](backup-restore.md#troubleshoot)
   before any rebind.
 
-### The Portal access inventory answers 503 `control_capacity`
+### Users & Groups shows "Large access inventory"
 
-- **Likely cause:** the response would exceed 450,000 JSON bytes; the
-  inventory is not paginated.
-- **Next step:** use the operator native surface for larger deployments.
+- **Likely cause:** the access inventory exceeds 450,000 JSON bytes. The
+  Portal then leaves out the computed rights of users, agents, groups,
+  memberships and credentials, and loads the resource grants in pages.
+- **Next step:** nothing is broken and every action stays available. Read a
+  right from the **Access** tab of the space concerned. To shorten the
+  inventory, revoke grants and credentials that are no longer used, or delete
+  unused agents: their grants and credentials are revoked with them.
+
+### A Portal screen says the view holds more than it can display
+
+- **Likely cause:** the response would exceed 450,000 JSON bytes and this
+  screen cannot be reduced (503 `control_capacity`). Core logs one warning
+  with the route, the size and the size of each list.
+- **Next step:** no recovery is needed. Reduce what the view lists (grants,
+  agents, spaces of the page), then refresh.
 
 ## Still stuck
 

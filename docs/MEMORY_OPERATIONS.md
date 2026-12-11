@@ -139,7 +139,7 @@ requests of the pass were answered until the pass was cancelled. Core reads the
 value at startup. Under Compose, recreate the
 container, for example
 `docker compose up -d hivemind`: `docker compose restart` does not reload `.env`.
-Then read **LONG projection deadline** under **Operator tools → Configuration**
+Then read **LONG projection deadline** under **Platform Ops → Configuration**
 to confirm the value in effect.
 
 The budget bounds the LONG calls, not the pass. A pass holds the space's

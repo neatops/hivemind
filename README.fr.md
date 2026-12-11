@@ -17,7 +17,7 @@ autres, héritent de ce qu'ils ont appris, et comprennent ensemble des projets
 complexes.
 
 [![protocole](https://img.shields.io/badge/protocole-MCP-00A7C7?style=flat-square)](#-concept)
-[![version](https://img.shields.io/badge/version-1.7.0-9CA3AF?style=flat-square)](#-licence)
+[![version](https://img.shields.io/badge/version-1.7.2-9CA3AF?style=flat-square)](#-licence)
 [![CI](https://github.com/Lesur-ai/hivemind/actions/workflows/ci.yml/badge.svg)](https://github.com/Lesur-ai/hivemind/actions/workflows/ci.yml)
 [![licence](https://img.shields.io/badge/licence-Apache--2.0-111827?style=flat-square)](#-licence)
 [![python](https://img.shields.io/badge/python-3.14-F59E0B?style=flat-square)](#-pr%C3%A9requis)
@@ -895,7 +895,7 @@ bornes techniques de stockage et d'inférence restent en place.
 du GC, dont le reliquat reste en SHORT. Aucun ordonnanceur de cycles n'est ajouté.
 
 La compaction manuelle apparaît dans **Consolidation → In progress**, dans
-**Space → Active work** et dans **Operator tools → Operations**. Le Portal
+**Space → Active work** et dans **Platform Ops → Operations**. Le Portal
 montre son heure de début, son état en cours sans pourcentage, puis son dernier
 résultat avec les éventuelles consignes de récupération. L'appel `bank_compact`
 attend toujours la fin ; les simulations et appels refusés ne créent pas de job.
@@ -1231,13 +1231,13 @@ http://localhost:8080/
 | Section | Fonctionnalités |
 | --- | --- |
 | **Dashboard** | Spaces consolidés le plus récemment (12 au maximum selon l'écran) avec leurs totaux cumulés, puis les statistiques de leur activité ; états vides sur une ligne |
-| **Operations** (Operator tools) | Liste des opérations (actives et en échec signalées) filtrée par space, période, famille, résultat et origine, avec leurs détails et le travail actif ; les administrateurs y trouvent aussi les diagnostics du service. Le périmètre est conservé dans l'URL et les drill-downs du Dashboard l'ouvrent avec le périmètre exact |
+| **Operations** (Platform Ops) | Liste des opérations (actives et en échec signalées) filtrée par space, période, famille, résultat et origine, avec leurs détails et le travail actif ; les administrateurs y trouvent aussi les diagnostics du service. Le périmètre est conservé dans l'URL et les drill-downs du Dashboard l'ouvrent avec le périmètre exact |
 | **Spaces** | Index des spaces avec compteurs short/mid/long et labels d'état ; point d'entrée vers Space Detail (création visible seulement pour manage/admin) |
 | **Space Detail** | Onglets Memory (Short / Mid), Consolidation, Long memory, Rules, Access, Backups et Maintenance selon les permissions ; lien Global audit vers l'audit de l'instance |
 | **Consolidation** | Lanes/jobs de consolidation (queued / running / succeeded / failed) et le filtre de planification stale-banks |
 | **Audit** | Événements console/auth récents via `admin_audit_recent` (admin uniquement, cette instance, en mémoire depuis le redémarrage) |
 | **Access** | Gestion des tokens et de l'accès aux spaces : création (manager-safe vs admin), invitation par hash exact, update / révocation / suppression / purge avec confirmations typées |
-| **Outils opérateur** | Backups (création / restauration / suppression) et Maintenance (compact, repair, GC, purge) derrière des confirmations explicites |
+| **Platform Ops** | Backups (création / restauration / suppression) et Maintenance (compact, repair, GC, purge) derrière des confirmations explicites |
 
 - **Auth** : chaque personne se connecte avec son propre compte, un compte Hivemind local ou le fournisseur d'identité de l'organisation ; la session est portée par un cookie HttpOnly et chacun voit ce que ses droits permettent. Les tokens d'agent servent aux clients MCP et à la CLI : ils n'ouvrent pas de session Portal.
 - **Barre commune** : un heartbeat partagé de Core contrôle le stockage, Chat et Embedding toutes les 30 secondes. Le Portal lit automatiquement ce résultat en cache, indépendamment du rafraîchissement optionnel des vues, et affiche l’heure du dernier contrôle serveur. Les résultats expirés ou indisponibles ne conservent pas un état vert. Le survol ou le focus clavier de l’indicateur ouvre l’aperçu sans requête : états, latences de disponibilité, bucket quand il est fourni, modèles/fournisseurs et dimensions d’embedding selon les droits existants du backend. Les identités modèles restent absentes de la réponse anonyme. Ces temps mesurent le contrôle de disponibilité, pas une génération ou un calcul d’embedding. Il n’y a plus de contrôle manuel Check services ni de modale de santé. Le pied de navigation affiche l’instance et la version. Les anciens liens vers les tiers d’un space restent valides.
@@ -1555,6 +1555,7 @@ comportements critiques sans imposer une parité ligne à ligne.
 
 | Besoin | Point de départ |
 | --- | --- |
+| Lire la documentation du produit | [docs.hivemind.lesur.ai](https://docs.hivemind.lesur.ai/) (en anglais) ; le [guide utilisateur](https://docs.hivemind.lesur.ai/fr/use/) y est aussi en français |
 | Évaluer ou installer Hivemind | Ce README, puis [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) |
 | Connecter un agent | [`docs/AGENT_MEMORY_SETUP.md`](docs/AGENT_MEMORY_SETUP.md), puis le guide [Codex](CODEX_INTEGRATION.fr.md) ou [Claude Code](CLAUDE_CODE_INTEGRATION.fr.md) |
 | Comprendre les outils et permissions | [`docs/MCP_TOOLS_SPEC.md`](docs/MCP_TOOLS_SPEC.md), [`docs/TOOL_EXPOSURE.md`](docs/TOOL_EXPOSURE.md) et [`scripts/README.fr.md`](scripts/README.fr.md) |
@@ -1567,17 +1568,8 @@ comportements critiques sans imposer une parité ligne à ligne.
 
 ## 📄 Licence
 
-Apache License 2.0
-
----
-
-## 👤 Origine
-
-Hivemind et ses moteurs mémoire d'origine ont été créés par
-**Christophe Lesur**. Les releases publiques doivent conserver cette
-paternité du code. Le projet est publié sous licence Apache-2.0 ; les composants
-tiers conservent leurs attributions et licences propres dans
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Apache License 2.0. Les composants tiers conservent leurs attributions et
+licences propres dans [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 > L'identité de release publique est enregistrée dans [`VERSION`](VERSION) et
 > le [`CHANGELOG.md`](CHANGELOG.md) public : le projet est publié sous le nom

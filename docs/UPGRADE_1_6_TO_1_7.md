@@ -345,7 +345,7 @@ Core. Assign each pending user who will use OIDC to their trusted connection
 in the same file. The connection must allow the domain of the verified
 address on the imported account. If you need to look up the user IDs,
 [open the Portal inventory with an imported operator](#find-imported-user-ids-in-the-portal). For other pending users, a
-deployment operator opens **Identity & Groups → Users** in the Portal, chooses
+deployment operator opens **Users & Groups → Users** in the Portal, chooses
 **Add local sign-in** on that user's row, confirms their identity when asked
 and hands over the one-time setup access privately (#1939, see
 [local credentials](AUTH17_LOCAL_CREDENTIALS.md)). If it is lost or expires, the
@@ -372,14 +372,14 @@ secrets.
 
    [Start 1.7 over HTTPS](#start-17-over-https), complete local enrollment and
    sign in. This activates that operator's account with local credentials.
-2. Open **Identity & Groups → Users**. Open each pending user's details and
+2. Open **Users & Groups → Users**. Open each pending user's details and
    copy the **User ID**. Treat the user inventory as private.
 3. Stop Core, add the assignments to `pending_user_connections` in the
    connections file and restart Core. The users can now use their assigned
    providers when those connections allow their verified email domains.
 
 The accounts pending right after the import are the report's `pending_users`.
-Later, **Identity & Groups → Users** in the Portal shows each account's status.
+Later, **Users & Groups → Users** in the Portal shows each account's status.
 The offline `pending-users` command lists only accounts that have stayed
 **Pending** for at least 90 days, and deletes none, so it prints nothing in the
 first 90 days after the import:
@@ -412,7 +412,7 @@ Each of the others authenticates with its 1.6 bearer, which never expires
 unless the 1.6 token had an expiry, and holds the access described under
 [Review and import](#review-and-import). After the import, a deployment
 operator decides for each one under
-**Identity & Groups → Agents and credentials** in the Portal:
+**Users & Groups → Agents and credentials** in the Portal:
 
 - No client needs it: suspend the agent. Suspension also stops work the agent
   queued before, such as a consolidation it requested; revoking its
@@ -465,7 +465,7 @@ terminates TLS.
 ## Verify the upgrade
 
 - The MCP `system_about` result reports `authority_source: store`.
-- An operator signs in to the Portal, and **Identity & Groups → Users** shows
+- An operator signs in to the Portal, and **Users & Groups → Users** shows
   the imported users and agents the report listed.
 - An imported 1.6 bearer still works for MCP.
 - Audit verification succeeds on the new store:
@@ -636,7 +636,47 @@ upgrade.
 
 For each one, confirm with the person that they signed in through that
 provider with that subject. If you cannot, suspend or delete the account under
-**Identity & Groups → Users**, which ends its sessions and refuses further
+**Users & Groups → Users**, which ends its sessions and refuses further
 sign-in; see
 [offboard a person](product/administer/identity-access.md#offboard-a-person).
 Nothing is revoked automatically.
+
+### Ask the provider for the person's name
+
+At OIDC sign-in Hivemind fills an account's empty name from the claim that the
+connection maps as `display_name`. A connection without that mapping supplies no
+name, so its accounts, such as those imported from 1.6 with an email only, stay
+unnamed.
+
+**Hivemind 1.7.0 refuses every sign-in whose mapped name claim is missing or
+unusable.** Add the two settings below only on a later release whose release
+notes say that a mapped display-name claim is optional.
+
+1. Allow the client registered at your provider to request the `profile` scope.
+   For Google, first make sure the connection's redirect URI uses the
+   `/auth/oidc/google/callback` path, in the connections file and at Google:
+   Google echoes the granted scopes on the callback, and the bundled WAF accepts
+   the echo of `profile` only on that path.
+2. In the [connections file](AUTH17_OIDC_CONNECTIONS_FILE.md#file-format), add
+   `profile` to the connection's existing `scopes` and add `display_name` to its
+   existing `claims` table:
+
+    ```toml
+    # in [connections."<connection-id>".client]
+    scopes = ["openid", "email", "profile"]
+
+    # in [connections."<connection-id>".claims]
+    display_name = { source = "id_token", pointer = "/name" }
+    ```
+
+3. Restart Core, which reads the file at startup. The connection needs no new
+   provisioning.
+
+After the restart:
+
+- Each unnamed account is named at its next sign-in through that connection,
+  when the provider sends a usable name. A session that is already open stays
+  signed in and names nothing.
+- A name already set, by an operator or by an earlier sign-in, is kept.
+- A sign-in or identity confirmation started before the restart cannot finish:
+  the person sees **This sign-in cannot be completed** and starts it again.
