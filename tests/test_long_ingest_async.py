@@ -286,6 +286,26 @@ async def test_long_ingest_async_volatile_guard(mcp_server, auth_manage_token):
         assert res_ok["status"] == "ok"
         mock_audit.assert_called_once_with("test-space", ["docs/activeContext.md"])
         mock_async.assert_called_once()
+        # #3098: the caller reaches the bridge as the operation's requester.
+        assert mock_async.await_args.kwargs["requested_by"] == "test-admin"
+
+
+@pytest.mark.parametrize("token_info,expected", [
+    ({"type": "auth17", "mode": "browser", "user_id": "person-1", "client_name": "person@example.org"}, "person-1"),
+    ({"type": "auth17", "mode": "browser", "client_name": "person@example.org"}, None),
+    ({"type": "auth17", "client_name": "agent-1"}, "agent-1"),
+    ({"type": "local_declared", "client_name": "codex", "permissions": []}, "codex"),
+    ({"client_name": "test-admin", "permissions": ["manage"]}, "test-admin"),
+    ({"client_name": ""}, None),
+    ({"client_name": 7}, None),
+    (None, None),
+])
+def test_long_requester_follows_the_consolidation_rule(monkeypatch, token_info, expected):
+    """#3098: a browser session records its user ID (never its email), any other caller its client_name."""
+    from live_mem.auth import context
+    from live_mem.tools.graph import _long_requester
+    monkeypatch.setattr(context, "get_effective_token_info", lambda: token_info)
+    assert _long_requester() == expected
 
 
 # =============================================================================
@@ -675,6 +695,11 @@ async def test_long_engine_async_ingest_delegations():
         r1 = await long_eng.ingest_async("test-space", documents=[{"source_path": "a.md"}], options={"replace_existing": True})
         assert r1["status"] == "ok"
         mock_async.assert_called_once_with(space_id="test-space", documents=[{"source_path": "a.md"}], options={"replace_existing": True})
+        # #3098: a requester is forwarded verbatim when the tool layer supplies one.
+        await long_eng.ingest_async("test-space", documents=[{"source_path": "a.md"}], requested_by="codex")
+        assert mock_async.await_args.kwargs == dict(space_id="test-space", documents=[{"source_path": "a.md"}],
+                                                    options=None, requested_by="codex")
+        mock_async.reset_mock()
 
         # 2. status
         r2 = await long_eng.ingest_status("test-space", "j-1")
@@ -904,7 +929,7 @@ async def test_run_ingest_pipeline_safe_replace_candidate_staging_and_atomic_pro
                 "source_time": unknown, "event_time": unknown, "valid_time": None}]}
     mock_extractor = object.__new__(ExtractorService)
     source_text = "some text" if source_shape == "short" else "Converted paragraph, one line.\n" * 1400
-    async def completion(messages):
+    async def completion(messages, *, response_schema, **validation_options):
         packet = json.loads(messages[1]["content"].split("TEMPORAL_SOURCE_JSON\n", 1)[1])
         passage = next(p for p in packet["passages"] if p["in_slice"])
         row = body["occurrences"][0]

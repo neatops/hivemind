@@ -17,7 +17,7 @@ take effect after the affected services restart.
 - Settings are validated at startup. An out-of-range value, an unreadable
   policy file or a mix of inference families refuses startup with an
   explicit error instead of falling back to a default.
-- **Operator tools → Configuration** in the Portal shows the effective
+- **Platform Ops → Configuration** in the Portal shows the effective
   settings, reports secrets as present or absent only, and prepares a `.env`
   change you apply yourself. It writes nothing and restarts nothing; see
   [Portal configuration](https://github.com/Lesur-ai/hivemind/blob/main/docs/PORTAL_CONFIGURATION.md).

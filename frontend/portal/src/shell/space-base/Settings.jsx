@@ -16,6 +16,25 @@ import { diffRuleLines, renderRulesDiff } from './settings-diff.js';
 import '../rules.css';
 import './settings.css';
 import { SectionState as State } from './OntologyView.jsx';
+import { CreatedBy, normalizeCreatedBy } from '../space-primitives.jsx';
+
+const createdOn = value => {
+  const date = typeof value === 'string' ? new Date(value) : null;
+  return date && Number.isFinite(date.getTime()) ? date.toLocaleDateString('en-GB', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) : '—';
+};
+
+// #3325: the one place the space page reads who created the space and when (#2810 provenance). Display only, so every
+// session sees it, whatever its rights.
+function SpaceAbout({ snapshot }) {
+  const info = snapshot.sections.metadata?.data;
+  if (!info) return null;
+  return <Card headingLevel={2} title="About this space">
+    <dl className="hm-space-settings-facts">
+      {normalizeCreatedBy(info.created_by) ? <div><dt>Created by</dt><dd><CreatedBy value={info.created_by} /></dd></div> : null}
+      <div><dt>Created</dt><dd>{createdOn(info.created_at)}</dd></div>
+    </dl>
+  </Card>;
+}
 
 function Rules({ snapshot, store, session }) {
   const editor = useSyncExternalStore(store.subscribe, store.get);
@@ -104,7 +123,7 @@ function Access({ section, session }) {
       <TableHead>Client</TableHead><TableHead>Can</TableHead><TableHead>Expires</TableHead></TableRow></TableHeader><TableBody>{data.rows.map((row, index) => <TableRow key={index}>
         <TableCell>{row.name}</TableCell><TableCell><span className="hm-space-settings-perms">{row.permissions.map(p => <Badge key={p} color={p === 'admin' ? 'purple' : 'gray'}>{p}</Badge>)}{row.allSpaces ? <span className="hm-space-settings-muted">all spaces</span> : null}</span></TableCell>
         <TableCell>{row.expiresAt ? window.fmtTimestamp(row.expiresAt).text : 'Never'}</TableCell></TableRow>)}</TableBody></Table> : <p className="hm-space-settings-muted">No active token grants access to this space.</p>}</State>}
-    {can ? <p className="hm-space-settings-muted">Token administration, revocation and purge are no longer available in the Portal. A signed-in operator manages who may use this space in Identity & Groups.</p> : null}
+    {can ? <p className="hm-space-settings-muted">Token administration, revocation and purge are no longer available in the Portal. A signed-in operator manages who may use this space in Users & Groups.</p> : null}
   </Card>;
 }
 
@@ -136,6 +155,7 @@ export function Settings({ snapshot, store, session, recovery, treeContext, gc, 
         : missing === 'maintenance' ? 'Maintenance needs manage rights on this space. Your current session can’t run it.' : 'This section isn’t available to your current session.'}</Banner></div> : null}
     <div className="hm-space-settings-wide"><SpaceDisplayName snapshot={snapshot} session={session} /></div>
     <div className="hm-space-settings-wide"><SpaceDescription snapshot={snapshot} session={session} /></div>
+    <div className="hm-space-settings-wide"><SpaceAbout snapshot={snapshot} /></div>
     <Rules snapshot={snapshot} store={store} session={session} />
     <SettingsBankTree section={snapshot.sections.settingsBank} focusTree={treeContext?.focusBankTree} onFocused={treeContext?.onTreeFocused} onRetry={() => { void snapshot.refresh().catch(() => {}); }} />
     <div className="hm-space-settings-wide"><SpaceAutomaticPolicy snapshot={snapshot} session={session} /></div>

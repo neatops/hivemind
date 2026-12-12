@@ -110,7 +110,7 @@ async function portal(page, role, theme, { store = false } = {}) {
   return { calls, view, auth };
 }
 
-// #1593/#1682: the Portal opens from the session; Account and Identity & Groups are routed screens of
+// #1593/#1682: the Portal opens from the session; Account and Users & Groups are routed screens of
 // its shell, reached from its navigation or by URL, never the sign-in card.
 async function openNav(page, name) {
   // Below 1024px the navigation is a drawer: open it like a person would (aria-expanded tells its state).
@@ -118,11 +118,11 @@ async function openNav(page, name) {
   if (await page.evaluate(() => innerWidth < 1024) && await menu.getAttribute('aria-expanded') !== 'true') await menu.click();
   await page.getByRole('link', { name, exact: true }).click();
 }
-// Operators manage identities under Identity & Groups; everyone's own account is Account.
+// Operators manage identities under Users & Groups; everyone's own account is Account.
 async function openIdentity(page, screen = 'identity') {
   await page.goto(`${ORIGIN}/`);
-  await openNav(page, screen === 'identity' ? 'Identity & Groups' : 'Account');
-  await expect(page.getByRole('heading', { name: screen === 'identity' ? 'Identity & Groups' : 'Account', exact: true })).toBeVisible();
+  await openNav(page, screen === 'identity' ? 'Users & Groups' : 'Account');
+  await expect(page.getByRole('heading', { name: screen === 'identity' ? 'Users & Groups' : 'Account', exact: true })).toBeVisible();
 }
 const screenOf = role => role === 'admin' ? 'identity' : 'account';
 // #1740: each section's create/change form is a DS dialog opened from its section action.
@@ -696,13 +696,88 @@ test('one-time delivery excludes session switches and clears on acknowledgement'
   expect(await page.locator('input').evaluateAll(nodes => nodes.some(node => node.value.includes('hm_test_only_713')))).toBe(false);
 });
 
+// #3290: an inventory over the response budget arrives reduced and marked `partial`. The screen stays, reads
+// every grant page, and says what is left out with the design system's warning Banner instead of an error.
+const IDENTITY_3290 = path.join(ROOT, '.artifacts/identity-3290');
+fs.mkdirSync(IDENTITY_3290, { recursive: true });
+const rightless = rows => rows.map(({ effective_rights, ...row }) => row);
+const omitted = ['credentials', 'memberships', 'agents', 'users', 'groups'].map(collection => ({ collection, reduction: 'effective_rights_omitted' }));
+for (const [viewport, theme] of [[views[0], 'light'], [views[0], 'dark'], [views[2], 'light']]) {
+  test(`a reduced access inventory keeps the screen and says what is left out (${viewport.width} ${theme})`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const { view } = await portal(page, 'admin', theme);
+    const grant = number => ({ grant_id: id(500 + number), recipient_kind: 'agent', recipient_id: id(2), resource_kind: 'space',
+      resource_id: 'team-research', status: 'active', actions: ['read'] });
+    const reads = [];
+    await page.route(url => url.pathname === '/api/auth17/browser/access', route => {
+      const after = new URL(route.request().url()).searchParams.get('grants_after');
+      reads.push(after);
+      if (after !== null) return route.fulfill({ json: after === id(501) ? { grants: [grant(2)], grants_next: id(502) } : { grants: [grant(3)], grants_next: null } });
+      return route.fulfill({ json: { ...view, users: rightless(view.users), agents: rightless(view.agents), groups: rightless(view.groups),
+        memberships: rightless(view.memberships), grants: [grant(1)],
+        partial: { cap_bytes: 450000, reduced: [...omitted, { collection: 'grants', reduction: 'paged', returned: 1, total: 3, next: id(501) }] } } });
+    });
+    await openIdentity(page);
+    const notice = page.locator('[data-slot="banner"][data-status="warning"]').filter({ hasText: 'This inventory is too large to show in full.' });
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toContainText('Large access inventory');
+    await expect(notice).toContainText('Effective rights are not listed on this screen');
+    // Every grant page was read, so nothing about grants is reported missing.
+    await expect(notice).not.toContainText('resource grants could be loaded');
+    expect(reads).toEqual([null, id(501), id(502)]);
+    await expect(page.getByText('requires recovery')).toHaveCount(0);
+    await page.screenshot({ path: path.join(IDENTITY_3290, `notice-${viewport.width}-${theme}.png`), animations: 'disabled' });
+    // The lists still render without the derived rights.
+    await page.getByRole('tab', { name: 'Agents and credentials', exact: true }).click();
+    await expect(page.getByText('Research assistant', { exact: true }).first()).toBeVisible();
+    await page.getByRole('tab', { name: 'Groups', exact: true }).click();
+    await expect(page.getByText('Research team', { exact: true }).first()).toBeVisible();
+    await expect(notice).toHaveCount(1);
+  });
+}
+
+// #3290 review R1-F1: an agent whose only access comes from a project grant keeps its space and its notes link in
+// a reduced inventory. The drawer reads the agent's rights on demand; if that read fails, the space stays listed.
+for (const onDemand of ['read', 'refused']) {
+  test(`a reduced inventory keeps an agent's project-inherited space and its notes link (rights on demand: ${onDemand})`, async ({ page }) => {
+    const { view } = await portal(page, 'manage', 'light', { store: true });
+    const reduced = { ...view, users: rightless(view.users), agents: rightless(view.agents), groups: rightless(view.groups),
+      memberships: rightless(view.memberships), spaces: [{ space_id: 'demo', actions: resource('manage'), incarnation: '2026-01-01T00:00:00.000000Z' }],
+      space_projects: [{ binding_id: id(40), space_id: 'demo', project_id: id(4), status: 'active' }],
+      grants: [{ grant_id: id(41), recipient_kind: 'agent', recipient_id: id(2), resource_kind: 'project', resource_id: id(4), status: 'active', actions: ['read'] }],
+      partial: { cap_bytes: 450000, reduced: omitted } };
+    const rightsReads = [];
+    await page.route(url => url.pathname === '/api/auth17/browser/access', route => {
+      const agent = new URL(route.request().url()).searchParams.get('agent_rights');
+      if (agent === null) return route.fulfill({ json: reduced });
+      rightsReads.push(agent);
+      return onDemand === 'read' ? route.fulfill({ json: { agent_id: agent, effective_rights: [spaceGrant('demo', ['read'])] } })
+        : route.fulfill({ status: 503, json: { error: 'control_state' } });
+    });
+    await page.route(/\/access\/agent-space\?/, route => route.fulfill({ json: { status: 'ok', space_id: 'demo', matching_total: 2, owner: '', notes: [], has_more: false, next_offset: null } }));
+    await page.goto(`${ORIGIN}/#/account/agents`);
+    await page.getByRole('button', { name: 'Manage Research assistant', exact: true }).click();
+    const drawer = page.getByRole('dialog', { name: 'Research assistant', exact: true });
+    const table = drawer.getByRole('table', { name: 'Agent space access', exact: true });
+    await expect(table).toContainText('demo');
+    await expect(table).toContainText('Project grant');
+    await expect(table.getByRole('link', { name: 'Read this agent’s notes in demo', exact: true })).toBeVisible();
+    await expect(table.getByText(onDemand === 'read' ? 'Read' : 'Not shown', { exact: true })).toBeVisible();
+    await expect(table).toContainText('2 open notes');
+    await expect(drawer.getByText('No space access')).toHaveCount(0);
+    expect(rightsReads[0]).toBe(id(2));
+    await drawer.screenshot({ path: path.join(IDENTITY_3290, `agent-drawer-rights-${onDemand}.png`), animations: 'disabled' });
+  });
+}
+
 test('an unconfirmed mutation is retried explicitly with the identical prepared request', async ({ page }) => {
   await portal(page, 'admin', 'light');
   const requests = [];
   await page.route(`${ORIGIN}/api/auth17/browser/access/actions`, route => {
     requests.push(route.request().postDataJSON());
     if (requests.length === 1) return route.fulfill({ status: 503, json: { error: 'control_state' } });
-    if (requests.length === 2) return route.fulfill({ status: 403, json: { error: 'step_up_required' } });
+    if (requests.length === 2) return route.fulfill({ status: 429, body: '', headers: { 'Retry-After': '30' } });
+    if (requests.length === 3) return route.fulfill({ status: 403, json: { error: 'step_up_required' } });
     return route.fulfill({ json: { status: 'committed', credential_id: id(8), secret: null } });
   });
   await openIdentity(page);
@@ -714,13 +789,19 @@ test('an unconfirmed mutation is retried explicitly with the identical prepared 
   expect(requests).toHaveLength(1);
   await expect(page.locator('#logoutBtn')).toBeEnabled();
   const retry = page.getByRole('button', { name: 'Retry the same unconfirmed request', exact: true });
+  // #3124: a rate-limited retry ran nothing, but the first attempt may have: the request stays unconfirmed.
+  await retry.click();
+  await expect(page.getByRole('alert')).toContainText('Too many requests were sent in a short time, so this request was not run. Try again in 30 seconds.');
+  await expect(page.getByText(`Unconfirmed request ${requests[0].parent_request_id}.`, { exact: true })).toBeVisible();
+  await expect(page.getByText(/was refused. Check current state/)).toHaveCount(0);
+  await expect(retry).toBeEnabled();
   await retry.click();
   const stepUp = page.getByRole('dialog', { name: 'Confirm it is you', exact: true });
   await stepUp.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(retry).toBeEnabled();
   await retry.click();
   await expect(page.getByText(/one-time secret is unavailable/)).toBeVisible();
-  expect(requests).toEqual([requests[0], requests[0], requests[0]]);
+  expect(requests).toEqual([requests[0], requests[0], requests[0], requests[0]]);
   await expect(page.getByRole('dialog', { name: 'Save this credential now' })).toHaveCount(0);
   await page.route(`${ORIGIN}/api/auth17/browser/access/actions`, route => route.fulfill({ status: 503, json: { error: 'control_conflict' } }));
   const again = await chooseAgent(page);
@@ -946,7 +1027,7 @@ test('a pending reduction preserves its retry without trapping sign out', async 
   const parent = requests[0].parent_request_id;
   await openNav(page, 'Home');
   await expect(page.locator('#dashPage')).toBeVisible();
-  await openNav(page, 'Identity & Groups');
+  await openNav(page, 'Users & Groups');
   await expect(page.getByText(`Unconfirmed request ${parent}.`, { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   await page.screenshot({ path: '../../.artifacts/identity-713/pending-390-light.png', fullPage: true });
@@ -954,7 +1035,7 @@ test('a pending reduction preserves its retry without trapping sign out', async 
   await expect(page.getByRole('button', { name: 'Retry the same unconfirmed request', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Menu', exact: true }).first().click();
   await page.locator('#logoutBtn').click();
-  await expect(page.getByRole('heading', { name: 'Identity & Groups', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Users & Groups', exact: true })).toHaveCount(0);
   expect(requests).toHaveLength(1);
 });
 
@@ -966,7 +1047,7 @@ test('sign out clears the active secret handoff', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: 'Save this credential now', exact: true })).toBeVisible();
   await page.getByRole('dialog', { name: 'Save this credential now', exact: true }).getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Save this credential now', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'Identity & Groups', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Users & Groups', exact: true })).toHaveCount(0);
   expect(await page.locator('input').evaluateAll(nodes => nodes.some(node => node.value.includes('hm_test_only_713')))).toBe(false);
 });
 
@@ -981,12 +1062,22 @@ test('self revocation explains a missing independent phase worker', async ({ pag
   await expect(page.getByRole('table', { name: 'API tokens', exact: true }).getByRole('button', { name: /^Actions for / })).toHaveCount(0);
 });
 
-test('an external WAF refusal keeps self credential issuance available', async ({ page }) => {
+// #1860: a bare 403 from the edge, and #3124: a 429 rate limit (empty body, from the WAF), ran nothing: each is a
+// refusal and a new request can start at once. A 502, a network failure and a timeout have an unknown outcome:
+// the request stays unconfirmed and only its identical retry is offered.
+const edgeAnswers = [
+  { name: 'an external WAF refusal', answer: route => route.fulfill({ status: 403, body: '' }), refusal: ['blocked before reaching Hivemind', 'firewall logs'] },
+  { name: 'a WAF rate limit', answer: route => route.fulfill({ status: 429, body: '' }), refusal: ['Too many requests were sent in a short time, so this request was not run.', 'Wait a moment, then try again.'] },
+  { name: 'a 502 answer', answer: route => route.fulfill({ status: 502, body: '' }) },
+  { name: 'a network failure', answer: route => route.abort('failed') },
+  { name: 'a timeout', answer: route => route.abort('timedout') },
+];
+for (const { name, answer, refusal } of edgeAnswers) test(`${name} ${refusal ? 'keeps self credential issuance available' : 'leaves self credential issuance unconfirmed'}`, async ({ page }) => {
   const { calls, view } = await portal(page, 'read', 'light', { store: true });
   const requests = [];
   await page.route(`${ORIGIN}/api/auth17/browser/access/actions`, route => {
     requests.push(route.request().postDataJSON());
-    if (requests.length === 1) return route.fulfill({ status: 403, body: '' });
+    if (requests.length === 1) return answer(route);
     return route.fallback();
   });
   await openIdentity(page, 'account');
@@ -996,24 +1087,37 @@ test('an external WAF refusal keeps self credential issuance available', async (
   const issue = form.getByRole('button', { name: 'Issue API token', exact: true });
   const description = form.getByRole('textbox', { name: 'Description', exact: true });
   const delivery = page.getByRole('dialog', { name: 'Save this credential now', exact: true });
+  const retry = page.getByRole('button', { name: 'Retry the same unconfirmed request', exact: true });
   await description.fill('Reporting');
   await issue.click();
-  await expect(form.getByRole('alert')).toContainText('blocked before reaching Hivemind');
-  await expect(form.getByRole('alert')).toContainText('firewall logs');
-  await expect(form.getByRole('alert')).not.toContainText('Sign in again');
-  await expect(description).toHaveValue('Reporting');
-  await expect(issue).toBeEnabled();
-  await expect(delivery).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Retry the same unconfirmed request', exact: true })).toHaveCount(0);
-  expect(requests).toHaveLength(1);
-  expect(calls).toHaveLength(0);
-  expect(view.credentials).toHaveLength(0);
-
-  await issue.click();
+  if (refusal) {
+    for (const text of refusal) await expect(form.getByRole('alert')).toContainText(text);
+    await expect(form.getByRole('alert')).not.toContainText('Sign in again');
+    await expect(form.getByRole('alert')).not.toContainText('could not be confirmed');
+    // A rate limit asks for the same request later, never a corrected one.
+    await expect(page.getByText(/was refused. Check current state/)).toHaveCount(name === 'a WAF rate limit' ? 0 : 1);
+    await expect(description).toHaveValue('Reporting');
+    await expect(issue).toBeEnabled();
+    await expect(delivery).toHaveCount(0);
+    await expect(page.getByText('Unconfirmed operation', { exact: true })).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    expect(requests).toHaveLength(1);
+    expect(calls).toHaveLength(0);
+    expect(view.credentials).toHaveLength(0);
+    await issue.click();
+  } else {
+    await expect(page.getByText('Unconfirmed operation', { exact: true })).toBeVisible();
+    await expect(page.getByText(`Unconfirmed request ${requests[0].parent_request_id}.`, { exact: true })).toBeVisible();
+    await expect(form).toHaveCount(0);
+    expect(requests).toHaveLength(1);
+    await retry.click();
+  }
   await expect(delivery.getByLabel('One-time token', { exact: true })).toHaveValue('hm_test_only_713');
   expect(requests).toHaveLength(2);
   expect(requests[0]).toMatchObject({ route: 'self.credentials', request: { agent_id: id(2), description: 'Reporting' } });
-  expect(requests[1].parent_request_id).not.toBe(requests[0].parent_request_id);
+  // A refused request is corrected by a new one; an unconfirmed one is only retried identically.
+  if (refusal) expect(requests[1].parent_request_id).not.toBe(requests[0].parent_request_id);
+  else expect(requests[1].parent_request_id).toBe(requests[0].parent_request_id);
   expect(requests[1].request).toEqual(requests[0].request);
   expect(calls).toEqual([requests[1]]);
   expect(view.credentials).toHaveLength(1);

@@ -376,10 +376,23 @@ async def space_create(
 - For new browser and local slugs on the authority-store lifecycle, use up to 64 lowercase ASCII
   letters, digits and single hyphens. Slugs remain reserved after retirement.
   Existing identifiers, links and integrations keep working.
-- A native agent with current effective `manage` on a space or project in
-  its tenant can create a space. A Claude Auto-connect credential with
-  write scope can also create a space. These callers pass a stable name using
-  the existing letters, numbers, underscore and hyphen grammar.
+- An agent using its own credential can create a space only while it has
+  current effective `manage` on at least one space or one project of its
+  tenant. If the agent has an owner, that user must be active. The system
+  agent imported from 1.6 is also admitted while its operator grant is not
+  revoked. The agent receives `manage` on the new space, and so does its
+  owner when it has one.
+- In 1.7 this ability is derived, not granted. No separate right exists to
+  give or withdraw it: a `manage` grant given for any other reason carries
+  it, an agent holding only `read` or `write` grants is refused, and each
+  space the agent creates adds a `manage` grant that keeps it eligible.
+  Tool discovery lists `space_create` only for a credential that passes
+  this check at that moment. Hivemind 1.8.0 is planned to replace this
+  derived rule with an explicit right to create spaces.
+- A Claude Auto-connect credential with write scope can also create a
+  space; the member receives read and write access to it.
+- These callers pass a stable name using the existing letters, numbers,
+  underscore and hyphen grammar.
   Use the returned `space_id` for later calls; the server derives that
   storage ID within the tenant so identical names in different tenants
   are independent.
@@ -656,7 +669,7 @@ The response includes `created_by` with its provenance (#2810).
 
 | `source` | Meaning |
 | --- | --- |
-| `recorded` | The space's creation grant names an account (`user`) or a standalone agent (`agent`), with its current name. In local mode the kind is `local`, with the declared name and no ID. `name` is `null` for an account without a display name; it is never an e-mail address. |
+| `recorded` | The space's creation grant names an account (`user`) or a standalone agent (`agent`), with its current name. In local mode the kind is `local`, with the declared name and no ID. For an account without a display name, `name` is derived at read time from the part of its e-mail address before the `@`, which every reader of the space therefore sees; it is `null` when nothing usable remains, and it is never an e-mail address. |
 | `legacy_owner` | No creation record. `name` is the free-form owner label of the space's `_meta.json`, as written, for example by 1.6. It is unattested and may be an e-mail address or a team name. |
 | `restored` | The space was restored from a backup or imported from a complete archive. The importing operator is never the creator. `kind`, `id` and `name` are set only when the archive carries a creator reference to an account or agent of this deployment's tenant. |
 | `default` | No creator evidence or historical label. In authenticated mode, display the sole active human operator in the same tenant if identifiable. Otherwise the kind is `system`, the name is `System`, and the ID is null. Default attribution does not attest creation or grant access. |
@@ -1023,8 +1036,11 @@ async def space_activity_summary(window: str = "7d", space_ids: str = "",
   canonical note categories. It shares the enclosing scope/window and reports
   SHORT-specific per-bucket coverage and limits. Any contributing space/hour
   agent overflow withholds the entire agent ranking/remainder; missing history
-  is never rebuilt from labels or lifetime counts. See Portal analytics contract
-  §7.2.1. No new read grant or local-mode capability is added.
+  is never rebuilt from labels or lifetime counts. An agent's `display_name`
+  (`agents.rows` and `agent_activity.agents`) is its current name for a caller who
+  may see it — a browser member of the agent's tenant, or the agent's own
+  credential — and otherwise the label stored with its notes (#3382). See Portal
+  analytics contract §7.2.1. No new read grant or local-mode capability is added.
 - `document_indexing` (#1511) supplies successful indexing-event counts per
   enclosing UTC bucket, deduplicated by destination/job after current rights
   and generation filtering, with explicit partial/null source coverage. See
@@ -2364,6 +2380,22 @@ read keeps the retained-capture observation above (`partial` and the
 `archive_projection_pending` or `archive_projection_unavailable` warning). A
 `document` read covers no archive and carries no such warning.
 
+New documentary imports may yield source-bound observations. Documentary search
+can return them in `documentary_observations.observations`. Each has a document
+ID and references its original and extracted-text hashes in the shared
+`documentary_observations.sources[doc_id]` table. Each row has a verbatim quote, Unicode code-point
+offsets and, when supported, the source's speaker and date. The date is neither
+an inferred effective date nor an ingestion timestamp. An observation's note is
+a search hint. The quote is the evidence. `index_partial` indicates incomplete
+extraction, verification or delivery. Ordinary document passages remain usable.
+The supplement is bounded to 96 rows and 64 KiB. No chat call is made at retrieval.
+
+In answer mode, supplemental sources have `observation: true`, the literal quote
+as `passage`, and the derivation and anchors in `observation_evidence`.
+The documentary corpus reports `observations_index_partial` and the count that
+actually fitted the reader's context in `observations_supplied`. Source passage
+numbers stay resolvable and ordinary excerpts keep their budget.
+
 `answer_scopes` opts into answer mode: a list of one or both of `document` and
 `mid_archive`, with `scope` and `limit` left at their defaults. Each listed
 corpus is searched under its own scope. `mid_archive` is first searched over the
@@ -2375,12 +2407,21 @@ documents already read; it replaces the first answer unless the first was better
 answer, or an archive search that covered full history because Graph Memory ignored
 or refused the selection, gets no second search. The number of retrieved passages follows
 `RAG_CHUNK_LIMIT` (eight by default), independently of the graph-entity `limit`.
+Document-only questions use one search. The reader cites each supported part,
+identifies remaining gaps, and reports unresolved conflicting versions with
+their dates when the source provides them. A failed document search produces
+an unavailable answer. A failed vector search returns `rag_unavailable: true`
+while leaving graph results available to retrieval clients. A successful search with incomplete annotations or
+context can still yield insufficient evidence; its partial flag stays visible.
 All valid passages
 from `rag_chunks[].text` are fitted together to the provider's context budget,
 without a separate four-source or per-passage character cut. Then one chat completion
 synthesizes a single answer from those excerpts: 25-second timeout, at most
-1,000 output tokens, no retry, and at most four answers at a time
-(`status: busy` beyond that). The question and the excerpts are sent to the
+1,000 output tokens for archive-only or mixed questions, no retry, and at most four answers at a time
+(`status: busy` beyond that). For document-only questions the same excerpt
+reservation is used. After fitting the exact payload, generation may use up to
+16,384 tokens, bounded by the profile and remaining context. The 25-second
+deadline, citations and 4,000-character visible answer limit stay unchanged. The question and the excerpts are sent to the
 configured chat provider; this is the only `long_query` path that calls it.
 Read access is checked again after retrieval and after synthesis, including the
 second search and its synthesis. A successful single-corpus

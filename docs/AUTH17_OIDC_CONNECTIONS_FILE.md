@@ -86,16 +86,25 @@ network_policy = { allowed_origins = ["https://id.example:443"], allowed_private
 client_id = "hivemind-rp"
 redirect_uri = "https://memory.example/auth/oidc/callback"
 token_endpoint_auth_method = "client_secret_basic"
-scopes = ["openid", "email"]
+scopes = ["openid", "email", "profile"]
 response_type = "code"
 pkce_method = "S256"
 id_token_signing_algorithms = ["RS256"]
 
 [connections."6f1c2a9e-3b4d-4c5e-8f60-718293a4b5c6".claims]
 email = { source = "id_token", pointer = "/email" }
+display_name = { source = "id_token", pointer = "/name" }
 email_attestation = { kind = "verified_claim", selector = { source = "id_token", pointer = "/email_verified" }, encoding = "boolean_true" }
 required_claims = [{ selector = { source = "id_token", pointer = "/hd" }, permitted_values = ["example.org"] }]
 ```
+
+The `profile` scope and the `display_name` selector ask the provider for the
+person's name, which fills the account's name at sign-in when the account has
+none; a name already set is kept. A mapped `display_name` claim is optional at
+each sign-in and never refuses it: when the provider sends no usable name, the
+person signs in and the account keeps its current name, or stays unnamed.
+Hivemind 1.7.0 does not do this and refuses such a sign-in: map `display_name`
+only on a later release whose release notes say the claim is optional.
 
 Fields and limits are those of the native configuration values, validated by
 the same types; nothing is defaulted:
@@ -125,7 +134,7 @@ standard-SSO profile stays in `AUTH_OIDC_STANDARD_SSO_CONNECTIONS`.
 To enable first-time OIDC sign-in for a pending installed or imported user,
 assign them to the connection you trust to verify their address. Use the
 store's existing user ID. The installer returns it as `owner_id`. An operator
-can also find it in the user's details under **Identity & Groups → Users**.
+can also find it in the user's details under **Users & Groups → Users**.
 For a new import where you still need the IDs, follow the
 [local enrollment and Portal inventory steps](UPGRADE_1_6_TO_1_7.md#find-imported-user-ids-in-the-portal)
 before adding the assignments.
