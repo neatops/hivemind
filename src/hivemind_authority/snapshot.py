@@ -3,13 +3,18 @@ from base64 import b64decode, b64encode
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
+import errno
+import fcntl
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
+import time
 from uuid import UUID
 
 from .audit import ANCHOR_COLUMNS, AUDIT_COLUMNS, encode
@@ -43,20 +48,103 @@ def _sqlite_validate(store, path, *, full=False):
         db.close()
 
 
+# Not '.authority-restore-': the maintenance restore stages whole stores under it, unlocked.
+SCRATCH_PREFIX = '.authority-scratch-'
+# Folders TemporaryDirectory named before the prefix: an older process holds no
+# lock in them, so only one untouched for an hour, holding nothing but its image, goes.
+_LEGACY_NAME = re.compile(r'tmp[a-z0-9_]{8}')
+_LEGACY_FILES = frozenset({'snapshot.sqlite', 'snapshot.sqlite-wal', 'snapshot.sqlite-shm',
+                           'snapshot.sqlite-journal', 'restore.sqlite'})
+LEGACY_AGE = 3600
+
+
+def _stale(folder, now):
+    if folder.name.startswith(SCRATCH_PREFIX):
+        # Its owner holds this lock until it ends; the kernel drops it at a hard kill.
+        try:
+            fd = os.open(folder / '.lock', os.O_RDWR)
+        except FileNotFoundError:
+            return True  # Its owner died before taking the lock: no live owner lacks it.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+    if not _LEGACY_NAME.fullmatch(folder.name):
+        return False
+    entries = list(folder.iterdir())
+    if not entries or any(e.is_symlink() or e.name not in _LEGACY_FILES or not e.is_file() for e in entries):
+        return False
+    return now - max(p.lstat().st_mtime for p in (folder, *entries)) > LEGACY_AGE
+
+
+@contextmanager
+def _scratch(store, kind):
+    """A private folder beside the store that a later call removes if its owner was killed.
+
+    Captures of one store run in several processes at once (Core, the worker, the
+    maintenance CLI): the store's maintenance lock is shared, so it orders none of
+    them. Each owner holds an exclusive lock on its folder's lock file instead; the
+    sweep and the creation run under one lock, so no folder is swept before its owner
+    locks it.
+    """
+    parent = store.path.parent
+    # One lock per directory, not per store: the sweep covers every store beside this one.
+    guard = os.open(parent / (SCRATCH_PREFIX.rstrip('-') + '.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        now = time.time()
+        for entry in parent.iterdir():
+            try:
+                if entry.is_dir() and not entry.is_symlink() and _stale(entry, now):
+                    shutil.rmtree(entry)
+            except OSError:
+                continue
+        folder = Path(mkdtemp(prefix=f'{SCRATCH_PREFIX}{kind}-', dir=parent))
+        held = os.open(folder / '.lock', os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(held, fcntl.LOCK_EX)
+    finally:
+        os.close(guard)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+        os.close(held)
+
+
+def _require_space(store, folder):
+    """Refuse an image the filesystem cannot hold: it never grows past the database and its WAL."""
+    need = sum(p.stat().st_size for p in (store.path, Path(str(store.path) + '-wal')) if p.exists())
+    if shutil.disk_usage(folder).free < need:
+        raise StoreError('snapshot_disk_full')
+
+
 def capture(store):
     if store._context.get() is not None:
         raise StoreError('conflict')
     if store.dialect == 'sqlite':
-        with TemporaryDirectory(dir=store.path.parent) as folder, store._maintenance(), store._open() as db:
-            path = Path(folder) / 'snapshot.sqlite'
-            db.execute('VACUUM INTO ?', (str(path),))
-            # VACUUM increments the physical schema cookie even for an identical schema.
-            # This detached, unopened image has no prepared statements to invalidate.
-            with closing(sqlite3.connect(path, isolation_level=None)) as image:
-                image.execute('PRAGMA schema_version=1')
-                image.execute('PRAGMA journal_mode=WAL')
-            version = _sqlite_validate(store, path)
-            data = path.read_bytes()
+        try:
+            with _scratch(store, 'snapshot') as folder, store._maintenance(), store._open() as db:
+                _require_space(store, folder)
+                path = folder / 'snapshot.sqlite'
+                db.execute('VACUUM INTO ?', (str(path),))
+                # VACUUM increments the physical schema cookie even for an identical schema.
+                # This detached, unopened image has no prepared statements to invalidate.
+                with closing(sqlite3.connect(path, isolation_level=None)) as image:
+                    image.execute('PRAGMA schema_version=1')
+                    image.execute('PRAGMA journal_mode=WAL')
+                version = _sqlite_validate(store, path)
+                data = path.read_bytes()
+        except sqlite3.Error as error:
+            if (error.sqlite_errorcode or 0) & 0xff == sqlite3.SQLITE_FULL:
+                raise StoreError('snapshot_disk_full') from None
+            raise
+        except OSError as error:
+            if error.errno == errno.ENOSPC:
+                raise StoreError('snapshot_disk_full') from None
+            raise
     else:
         with store._session() as db:
             store._verify_current()
@@ -94,8 +182,8 @@ def restore(store, snapshot):
         raise StoreError('snapshot')
     try:
         if store.dialect == 'sqlite':
-            with TemporaryDirectory(dir=store.path.parent) as folder:
-                staged = Path(folder) / 'restore.sqlite'
+            with _scratch(store, 'restore') as folder:
+                staged = folder / 'restore.sqlite'
                 with staged.open('xb') as stream:
                     os.chmod(staged, 0o600)
                     stream.write(snapshot.data)

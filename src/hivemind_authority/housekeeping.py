@@ -245,7 +245,7 @@ class Housekeeping:
                 from .protocol import StoreError
                 from .snapshot_remote import SnapshotError
                 from live_mem.core.exact_io import ExactStorageIOError
-                allowed = {'audit', 'conflict', 'input', 'snapshot', 'audit_tip_ahead',
+                allowed = {'audit', 'conflict', 'input', 'snapshot', 'snapshot_disk_full', 'audit_tip_ahead',
                            'snapshot_format', 'snapshot_input', 'snapshot_integrity',
                            'snapshot_manifest', 'snapshot_verification',
                            'verification_failed', 'verification_timeout'}
@@ -253,7 +253,9 @@ class Housekeeping:
                 code = str(error) if isinstance(error, (StoreError, SnapshotError, ExactStorageIOError)) and str(error) in allowed else 'unexpected_error'
                 if isinstance(error, LocalStoreError) and str(error).startswith(('operational_', 'store_')):
                     code = str(error)
-                logging.getLogger(__name__).warning('authority %s failed code=%s; retry scheduled', name, code)
+                # The type alone says which failure an unexpected code hides; its message may hold secrets.
+                kind = f' type={type(error).__name__}' if code == 'unexpected_error' else ''
+                logging.getLogger(__name__).warning('authority %s failed code=%s%s; retry scheduled', name, code, kind)
                 self._due[name] = self._clock() + self._retries.get(name, self._retry)
             else:
                 self._due[name] = self._clock() + interval

@@ -613,3 +613,24 @@ async def test_a_full_verification_that_finds_damage_removes_the_checkpoint(monk
     # Damage makes every later pass verify in full and fail closed; an
     # inconclusive run leaves the checkpoint to its 23-hour expiry.
     assert target.exists() == kept
+
+
+@pytest.mark.asyncio
+async def test_snapshot_disk_full_and_unexpected_failures_say_what_failed(caplog):
+    # A full volume has its own code; any other unexpected failure names its type, never its message.
+    import sqlite3
+    from hivemind_authority.housekeeping import Housekeeping
+    from hivemind_authority.protocol import StoreError
+    now = [0.0]
+    failures = [StoreError('snapshot_disk_full'), sqlite3.OperationalError('database or disk is full: /secret/path')]
+    async def snapshot():
+        raise failures.pop(0)
+    async def export():
+        pass
+    jobs = Housekeeping(snapshot, export, clock=lambda: now[0])
+    await jobs.tick()
+    assert 'authority snapshot failed code=snapshot_disk_full; retry scheduled' in caplog.text
+    now[0] = 60
+    await jobs.tick()
+    assert 'authority snapshot failed code=unexpected_error type=OperationalError; retry scheduled' in caplog.text
+    assert '/secret/path' not in caplog.text

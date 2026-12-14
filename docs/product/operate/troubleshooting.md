@@ -380,6 +380,20 @@ a retry look clean.
   `AUTHORITY_STORE_PATH` for PostgreSQL. Deleting it only makes the next
   passes verify in full.
 
+### Core logs `authority snapshot failed code=snapshot_disk_full`
+
+- **Likely cause:** the volume that holds `authority.sqlite` lacks room for a
+  copy of the store and its WAL. A SQLite snapshot first copies the store into
+  a `.authority-scratch-*` folder beside it. Core checks the free space before
+  the copy and refuses instead of filling the volume.
+- **What it means:** no authority snapshot is published until the volume has
+  room. Core retries every minute. A scratch folder that a killed process left
+  behind is removed by the next snapshot, so it is not the cause once that
+  snapshot has run.
+- **Next step:** grow the Core volume or free space on it. Any other
+  unexpected failure logs `code=unexpected_error` with the exception type,
+  such as `type=OperationalError`.
+
 ### Core refuses to start: `operational_binding_missing` or `operational_instance_mismatch`
 
 - **Likely cause:** the bucket or the operational volume is not the one this

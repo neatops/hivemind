@@ -19,7 +19,7 @@ T = TypeVar('T')
 
 
 class StoreError(ValueError):
-    """Stable codes: input, scope, constraint, conflict, lease_lost, audit, snapshot, schema_mismatch."""
+    """Stable codes: input, scope, constraint, conflict, lease_lost, audit, snapshot, snapshot_disk_full, schema_mismatch."""
 
 
 def canonical_utc(value: str | None) -> bool:
