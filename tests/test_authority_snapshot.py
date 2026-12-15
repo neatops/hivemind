@@ -632,3 +632,86 @@ def test_latency_qualification_never_claims_instrumented_clocks(monkeypatch):
     timing.assert_one_outlier_budget([75.] + [74.9]*8, 75, 'grant')
     with pytest.raises(AssertionError, match='^second-worst grant 75.000 ms must be below 75 ms: 2 of 9 samples'):
         timing.assert_one_outlier_budget([1.]*7 + [75., 900.], 75, 'grant')
+
+
+def _scratch_folders(directory):
+    return sorted(p.name for p in directory.iterdir() if p.name.startswith('.authority-scratch-') and p.is_dir())
+
+
+def test_sqlite_capture_sweeps_scratch_a_killed_capture_left(tmp_path):
+    # A capture killed mid-copy (os._exit on lease loss) left its image beside the
+    # store; nothing removed it and the volume filled up. The next capture sweeps it.
+    import os
+    import subprocess
+    import sys
+    import time
+    store = SQLiteAuthority(tmp_path/'authority.sqlite', DEPLOYMENT)
+    try:
+        store.transact(None, 0, event(), lambda tx: None)
+        killed = subprocess.run([sys.executable, '-c', '\n'.join((
+            'import os, sys',
+            'from hivemind_authority.snapshot import _scratch',
+            'from hivemind_authority.sqlite import SQLiteAuthority',
+            f'store = SQLiteAuthority({str(tmp_path/"authority.sqlite")!r}, {DEPLOYMENT!r})',
+            "with _scratch(store, 'snapshot') as folder:",
+            "    (folder / 'snapshot.sqlite').write_bytes(b'partial image')",
+            '    os._exit(70)'))], timeout=60)
+        assert killed.returncode == 70 and len(_scratch_folders(tmp_path)) == 1
+        unlocked = tmp_path/'.authority-scratch-snapshot-unlocked'
+        unlocked.mkdir()  # Its owner died before taking the lock.
+        legacy, fresh, foreign = tmp_path/'tmpabcd_123', tmp_path/'tmpfresh000', tmp_path/'tmpforeign0'
+        for folder in (legacy, fresh, foreign):
+            folder.mkdir()
+            (folder/'snapshot.sqlite').write_bytes(b'legacy image')
+        (foreign/'notes.txt').write_bytes(b'not an image')
+        (tmp_path/'.authority-restore-cli').mkdir()  # The maintenance restore's own staging: never ours.
+        old = time.time() - 7200
+        for path in (legacy/'snapshot.sqlite', legacy, foreign/'snapshot.sqlite', foreign/'notes.txt', foreign):
+            os.utime(path, (old, old))
+        live = tmp_path/'.authority-scratch-snapshot-live'
+        live.mkdir()
+        held = os.open(live/'.lock', os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            import fcntl
+            fcntl.flock(held, fcntl.LOCK_EX)
+            assert store.snapshot().store_version == 1
+            # Dead owners' folders and the hour-old legacy image go; a live capture,
+            # a recent or foreign tmp folder and other staging stay.
+            assert _scratch_folders(tmp_path) == ['.authority-scratch-snapshot-live']
+            assert not legacy.exists() and fresh.exists() and foreign.exists()
+            assert (tmp_path/'.authority-restore-cli').exists()
+        finally:
+            os.close(held)
+        assert store.snapshot().store_version == 1
+        assert _scratch_folders(tmp_path) == []
+    finally:
+        store.close()
+
+
+def test_sqlite_capture_refuses_a_full_volume_without_leaving_scratch(tmp_path, monkeypatch):
+    import sqlite3
+    from collections import namedtuple
+    from hivemind_authority import snapshot
+    store = SQLiteAuthority(tmp_path/'authority.sqlite', DEPLOYMENT)
+    try:
+        store.transact(None, 0, event(), lambda tx: None)
+        usage = namedtuple('usage', 'total used free')
+        real = snapshot.shutil.disk_usage
+        monkeypatch.setattr(snapshot.shutil, 'disk_usage', lambda path: usage(1 << 30, 1 << 30, 4096))
+        with pytest.raises(StoreError, match='^snapshot_disk_full$'):
+            store.snapshot()
+        assert _scratch_folders(tmp_path) == []
+        # Space that runs out during the copy is reported the same way.
+        monkeypatch.setattr(snapshot.shutil, 'disk_usage', real)
+        def full(*args, **kwargs):
+            error = sqlite3.OperationalError('database or disk is full')
+            error.sqlite_errorcode = sqlite3.SQLITE_FULL
+            raise error
+        monkeypatch.setattr(snapshot, '_sqlite_validate', full)
+        with pytest.raises(StoreError, match='^snapshot_disk_full$'):
+            store.snapshot()
+        assert _scratch_folders(tmp_path) == []
+        monkeypatch.undo()
+        assert store.snapshot().store_version == 1
+    finally:
+        store.close()
