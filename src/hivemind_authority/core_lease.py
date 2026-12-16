@@ -6,7 +6,13 @@ from .audit import fence_audit_clock
 from .protocol import StoreError, canonical_utc
 
 MIN_QUARANTINE_SECONDS = 40
-CORE_LEASE_SECONDS = 15
+# neatops: 60 s instead of upstream 1.7.2's 15 s. Writer transactions that replay a
+# space's whole memory-effect history hold the store's writer lock for 10 s and more
+# (upstream Lesur-ai/hivemind-private#3441, fixed in 1.7.3): with 15 s, Core could
+# not renew and fail-stopped (exit 70) on gra eleven times on 2026-12-16. Upstream
+# ran its own production on the same 60 s while the fix was pending. Drop this
+# with the merge of 1.7.3.
+CORE_LEASE_SECONDS = 60
 RELEASED = '1970-01-01T00:00:00.000000Z'
 
 def _plus(value, seconds):
