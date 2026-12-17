@@ -380,8 +380,6 @@ async def test_reconciler_runs_at_start_and_daily_with_independent_retry(monkeyp
             calls.append((now[0], tenant, space, deployment))
             if now[0] == 0 and space == 'preparing':
                 raise RuntimeError('private details')
-        async def reconcile_personal_defaults(self, exporter):
-            defaults.append(now[0])
     class Exporter:
         async def export(self, **kwargs):
             pass
@@ -393,7 +391,6 @@ async def test_reconciler_runs_at_start_and_daily_with_independent_retry(monkeyp
     jobs = AuthorityJobs(SimpleNamespace(deployment_id='deployment'), None, exporter=Exporter(),
                          snapshot=noop, clock=lambda: now[0])
     jobs.reconciler = Reconciler()
-    defaults = []
     await jobs.schedule.tick()
     assert [row[2] for row in calls] == ['preparing', 'retiring']
     now[0] = 59
@@ -405,7 +402,6 @@ async def test_reconciler_runs_at_start_and_daily_with_independent_retry(monkeyp
     now[0] += 86400
     await jobs.schedule.tick()
     assert [row[2] for row in calls[4:]] == ['preparing', 'retiring']
-    assert defaults == [0, 60, 86460]
 
 
 
@@ -598,7 +594,7 @@ def test_full_verification_main_prints_one_fixed_status(monkeypatch, capsys, err
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('code,kept', [('audit', False), ('verification_timeout', True), ('conflict', True)])
+@pytest.mark.parametrize('code,kept', [('audit', False), ('verification_failed', True), ('verification_timeout', True), ('conflict', True)])
 async def test_a_full_verification_that_finds_damage_removes_the_checkpoint(monkeypatch, tmp_path, code, kept):
     from types import SimpleNamespace
     from hivemind_authority.protocol import StoreError
@@ -613,6 +609,20 @@ async def test_a_full_verification_that_finds_damage_removes_the_checkpoint(monk
     # Damage makes every later pass verify in full and fail closed; an
     # inconclusive run leaves the checkpoint to its 23-hour expiry.
     assert target.exists() == kept
+
+
+async def test_backlogged_prune_yields_between_batches_then_returns_to_daily():
+    from hivemind_authority.housekeeping import Housekeeping
+    now, calls = [0], []
+    async def idle():
+        pass
+    async def prune():
+        calls.append(now[0])
+        return len(calls) == 1
+    jobs = Housekeeping(idle, idle, prune=prune, clock=lambda: now[0])
+    for now[0] in (0, 59, 60, 120, 86460):
+        await jobs.tick()
+    assert calls == [0, 60, 86460]
 
 
 @pytest.mark.asyncio

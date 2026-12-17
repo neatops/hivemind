@@ -33,7 +33,15 @@ def _view(store, db):
         store._context.reset(token)
 
 
-def _sqlite_validate(store, path, *, full=False):
+def _verify_capture(store, migration_tip, *, full=False):
+    if migration_tip is None:
+        store._verify_current(full=full)
+    elif migration_tip != getattr(store, '_migration_tip', None) or store._audit_tip() != migration_tip:
+        # Only the offline upgrade has already replayed the stopped store at this exact tip.
+        raise StoreError('conflict')
+
+
+def _sqlite_validate(store, path, *, full=False, migration_tip=None):
     db = sqlite3.connect(Path(path).as_uri() + '?mode=ro&immutable=1', uri=True, isolation_level=None)
     db.row_factory = sqlite3.Row
     try:
@@ -42,7 +50,7 @@ def _sqlite_validate(store, path, *, full=False):
                 or db.execute('PRAGMA foreign_key_check').fetchone()):
             raise StoreError('snapshot')
         with _view(store, db):
-            store._verify_current(full=full)
+            _verify_capture(store, migration_tip, full=full)
             return store.store_version
     finally:
         db.close()
@@ -114,20 +122,21 @@ def _scratch(store, kind):
         os.close(held)
 
 
-def _require_space(store, folder):
-    """Refuse an image the filesystem cannot hold: it never grows past the database and its WAL."""
-    need = sum(p.stat().st_size for p in (store.path, Path(str(store.path) + '-wal')) if p.exists())
-    if shutil.disk_usage(folder).free < need:
+def _require_space(db, folder):
+    """Refuse an image the filesystem cannot hold: VACUUM INTO writes only the pages in use."""
+    pages, unused, size = (db.execute(f'PRAGMA {name}').fetchone()[0]
+                           for name in ('page_count', 'freelist_count', 'page_size'))
+    if shutil.disk_usage(folder).free < (pages - unused) * size:
         raise StoreError('snapshot_disk_full')
 
 
-def capture(store):
+def capture(store, *, _migration_tip=None):
     if store._context.get() is not None:
         raise StoreError('conflict')
     if store.dialect == 'sqlite':
         try:
             with _scratch(store, 'snapshot') as folder, store._maintenance(), store._open() as db:
-                _require_space(store, folder)
+                _require_space(db, folder)
                 path = folder / 'snapshot.sqlite'
                 db.execute('VACUUM INTO ?', (str(path),))
                 # VACUUM increments the physical schema cookie even for an identical schema.
@@ -135,10 +144,11 @@ def capture(store):
                 with closing(sqlite3.connect(path, isolation_level=None)) as image:
                     image.execute('PRAGMA schema_version=1')
                     image.execute('PRAGMA journal_mode=WAL')
-                version = _sqlite_validate(store, path)
+                version = _sqlite_validate(store, path, migration_tip=_migration_tip)
                 data = path.read_bytes()
         except sqlite3.Error as error:
-            if (error.sqlite_errorcode or 0) & 0xff == sqlite3.SQLITE_FULL:
+            # Errors sqlite3 raises itself (a closed database) carry no SQLite code.
+            if (getattr(error, 'sqlite_errorcode', None) or 0) & 0xff == sqlite3.SQLITE_FULL:
                 raise StoreError('snapshot_disk_full') from None
             raise
         except OSError as error:
@@ -147,7 +157,7 @@ def capture(store):
             raise
     else:
         with store._session() as db:
-            store._verify_current()
+            _verify_capture(store, _migration_tip)
             version = store.store_version
             exported = db.execute('SELECT pg_export_snapshot()').fetchone()[0]
             from psycopg.conninfo import conninfo_to_dict
@@ -252,9 +262,9 @@ def restore(store, snapshot):
         raise StoreError('snapshot') from None
 
 
-def write_snapshot(store, directory, *, now=None):
+def write_snapshot(store, directory, *, now=None, _migration_tip=None):
     """Create an image plus SHA-256 manifest; no overwrite of a previous snapshot."""
-    snap = store.snapshot()
+    snap = store.snapshot() if _migration_tip is None else capture(store, _migration_tip=_migration_tip)
     utc = now or datetime.now(timezone.utc)
     if utc.tzinfo is None:
         raise StoreError('input')

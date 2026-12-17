@@ -238,7 +238,9 @@ class Housekeeping:
             try:
                 if name in AUDIT_JOBS:
                     async with self._audit_lock:
-                        await action()
+                        result = await action()
+                        if name == 'prune' and result is True:
+                            interval = self._retry  # Yield to export and verification between batches.
                 else:
                     await action()
             except Exception as error:
@@ -361,7 +363,7 @@ class AuthorityJobs:
         deployment = self.store.deployment_id
         audit = Audit(str(uuid4()), at, 'system', deployment, 'system', deployment,
                       'audit.prune', 'deployment', deployment, 'success')
-        await self.exporter.prune(audit, now=now, retention_days=self.retention_days)
+        batch = await self.exporter.prune(audit, now=now, retention_days=self.retention_days)
         # #3433: these short transactions read a version and commit at once; a
         # concurrent authority write between the two is retried here, cheaply,
         # instead of failing the whole job and repeating the audit prune.
@@ -371,6 +373,8 @@ class AuthorityJobs:
                 asyncio.to_thread(prune_claude_credentials, self.store, at))))
             await _retry_conflict(lambda: _settle(asyncio.create_task(
                 asyncio.to_thread(prune_oauth_credentials, self.store, at))))
+
+        return getattr(batch, 'more', False)
 
     async def reconcile(self):
         if self._mesh_reconcile is not None:
@@ -387,7 +391,6 @@ class AuthorityJobs:
             except Exception:
                 failed = True
                 logging.getLogger(__name__).warning('authority space reconciliation failed')
-        await spaces.reconcile_personal_defaults(self.exporter)
         if failed:
             raise RuntimeError('space_reconciliation_failed')
 
