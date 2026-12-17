@@ -76,7 +76,7 @@ def test_loader_reuses_only_unchanged_versions_and_is_immutable(store):
 
 @pytest.mark.parametrize('damage', ['none', 'corrupt', 'diverged'])
 async def test_restore_staging_reports_export_tip_ahead_without_mutating_target(store, authority_factory, damage):
-    from hivemind_authority.export import AuditExporter
+    from hivemind_authority.export import AuditExporter, verify_store_and_exports
     from hivemind_authority.snapshot_remote import SnapshotError, verify_staged
     from tests.test_authority_audit import Sink
     snapshot = store.snapshot()
@@ -101,6 +101,8 @@ async def test_restore_staging_reports_export_tip_ahead_without_mutating_target(
         with pytest.raises(SnapshotError, match='^audit_tip_ahead$') as raised:
             await verify_staged(snapshot, staging, sink)
         assert (raised.value.export_tip, raised.value.snapshot_tip) == (2, 1)
+        with pytest.raises(StoreError, match='^audit$'):
+            await verify_store_and_exports(staging, sink)
     assert target.store_version == 0 and target.verify_audit() == DEPLOYMENT
 
 
@@ -233,9 +235,9 @@ def test_maintenance_cli_snapshot_opens_guarded_sqlite(store, tmp_path, monkeypa
         pytest.skip('CLI currently accepts a SQLite path')
     class EmptyStorage:
         closed = False
-        async def list_exact_objects(self, prefix, *, max_objects):
+        async def list_exact_page(self, prefix, *, start_after, max_keys):
             assert prefix == '_system/audit/'
-            return ()
+            return (), False
         async def close_exact_io(self):
             self.closed = True
     storage = EmptyStorage()
@@ -558,6 +560,9 @@ def test_scheduled_snapshot_download_cli_restore_and_start(store, tmp_path, monk
         async def read_exact_bytes(self, key, *, max_bytes): return self.objects.get(key)
         async def list_exact_objects(self, prefix, *, max_objects):
             return [SimpleNamespace(key=k) for k in self.objects if k.startswith(prefix)]
+        async def list_exact_page(self, prefix, *, start_after, max_keys):
+            rows = [SimpleNamespace(key=k) for k in sorted(self.objects) if k.startswith(prefix) and k > start_after]
+            return rows[:max_keys], len(rows) > max_keys
         async def close_exact_io(self): pass
     storage = Storage()
     manifest_key = asyncio.run(publish(store, storage, now=AT))
@@ -701,6 +706,26 @@ def test_sqlite_capture_refuses_a_full_volume_without_leaving_scratch(tmp_path, 
         with pytest.raises(StoreError, match='^snapshot_disk_full$'):
             store.snapshot()
         assert _scratch_folders(tmp_path) == []
+        # VACUUM INTO writes only the pages in use: a store whose file grew and then
+        # emptied is captured on a volume smaller than the file, never on less than its pages.
+        with closing(sqlite3.connect(tmp_path/'authority.sqlite')) as raw:
+            raw.execute('CREATE TABLE scratch_pages(payload BLOB)')
+            raw.executemany('INSERT INTO scratch_pages VALUES (?)', [(bytes(4096),)] * 256)
+            raw.commit()
+            raw.execute('DROP TABLE scratch_pages')
+            raw.commit()
+            raw.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            page_size, pages, unused = (raw.execute(f'PRAGMA {name}').fetchone()[0]
+                                        for name in ('page_size', 'page_count', 'freelist_count'))
+        used = (pages - unused) * page_size
+        on_disk = sum(p.stat().st_size for p in tmp_path.glob('authority.sqlite*'))
+        assert on_disk > used + 1024 * 1024
+        monkeypatch.setattr(snapshot.shutil, 'disk_usage', lambda path: usage(1 << 30, 1 << 30, used - 1))
+        with pytest.raises(StoreError, match='^snapshot_disk_full$'):
+            store.snapshot()
+        monkeypatch.setattr(snapshot.shutil, 'disk_usage', lambda path: usage(1 << 30, 1 << 30, used))
+        assert store.snapshot().store_version == 1
+        assert _scratch_folders(tmp_path) == []
         # Space that runs out during the copy is reported the same way.
         monkeypatch.setattr(snapshot.shutil, 'disk_usage', real)
         def full(*args, **kwargs):
@@ -710,6 +735,15 @@ def test_sqlite_capture_refuses_a_full_volume_without_leaving_scratch(tmp_path, 
         monkeypatch.setattr(snapshot, '_sqlite_validate', full)
         with pytest.raises(StoreError, match='^snapshot_disk_full$'):
             store.snapshot()
+        assert _scratch_folders(tmp_path) == []
+        # An error sqlite3 raises itself carries no SQLite code: it surfaces unchanged.
+        closed = sqlite3.ProgrammingError('Cannot operate on a closed database.')
+        def misuse(*args, **kwargs):
+            raise closed
+        monkeypatch.setattr(snapshot, '_sqlite_validate', misuse)
+        with pytest.raises(sqlite3.ProgrammingError) as raised:
+            store.snapshot()
+        assert raised.value is closed
         assert _scratch_folders(tmp_path) == []
         monkeypatch.undo()
         assert store.snapshot().store_version == 1
